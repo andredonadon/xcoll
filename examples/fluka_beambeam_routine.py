@@ -1,3 +1,8 @@
+# copyright ############################### #
+# This file is part of the Xcoll package.   #
+# Copyright (c) CERN, 2026.                 #
+# ######################################### #
+
 import time
 import math
 import numpy as np
@@ -51,8 +56,8 @@ def other_beam_at_ip(tw, ip, line_b2=None):
             'dy':   -row.dy[0],  'dpy':   row.dpy[0]}
 
 
-def FlukaBeamBeamSource(line, colldb, int_type, ip, num_particles, pdg_id_b1, p0c_b1, pdg_id_b2,
-                        sigma_z = 0, sigma_dpp = None, line_b2 = None, seed = None):
+def fluka_beam_beam_source(line, colldb, int_type, ip, num_particles, pdg_id_b1, pdg_id_b2,
+                           energy_per_charge, sigma_z=0, sigma_dpp=None, line_b2=None, seed=None):
 
     if seed is not None:
         xc.fluka.engine.seed = seed
@@ -67,18 +72,17 @@ def FlukaBeamBeamSource(line, colldb, int_type, ip, num_particles, pdg_id_b1, p0
     theta2 = math.atan(math.hypot(b2['px'], b2['py']))
     phi_ir = math.degrees(math.atan2(b2['py'], -b2['px']))
 
-    ref_b1 = xt.Particles.reference_from_pdg_id(pdg_id=pdg_id_b1, p0c=p0c_b1)
+    # Both beams at the same rigidity
+    q_b1, A_b1, _, _ = pdg.get_properties_from_pdg_id(pdg.get_pdg_id_from_name(pdg_id_b1))
+    q_b2, A_b2, Z_b2, _ = pdg.get_properties_from_pdg_id(pdg.get_pdg_id_from_name(pdg_id_b2))
+    ref_b1 = xt.Particles.reference_from_pdg_id(pdg_id=pdg_id_b1, p0c=energy_per_charge * q_b1)
+    ref_b2 = xt.Particles.reference_from_pdg_id(pdg_id=pdg_id_b2, p0c=energy_per_charge * q_b2)
     betagamma_b1 = ref_b1.beta0[0] * ref_b1.gamma0[0]
+    betagamma_b2 = ref_b2.beta0[0] * ref_b2.gamma0[0]
 
     # Spare room in the particle arrays for the secondaries (ion fragments need more)
-    is_ion = round(ref_b1.mass0 / 931.49410242e6) > 1
-    relative_capacity = 400 if is_ion else 20
+    relative_capacity = 400 if A_b1 > 1 else 20
     _capacity = num_particles * relative_capacity
-
-    # Other beam at the same rigidity
-    _, A_b2, Z_b2, _ = pdg.get_properties_from_pdg_id(pdg.get_pdg_id_from_name(pdg_id_b2))
-    ref_b2 = xt.Particles.reference_from_pdg_id(pdg_id=pdg_id_b2, p0c=p0c_b1 / ref_b1.q0 * Z_b2)
-    betagamma_b2 = ref_b2.beta0[0] * ref_b2.gamma0[0]
 
     # Beam-2 divergence at the IP (only used by FLUKA when no optics are given)
     sigma_p_x2 = (colldb.nemitt_x / betagamma_b2 * (1 + b2['alfx']**2) / b2['betx'])**0.5
@@ -131,7 +135,6 @@ def FlukaBeamBeamSource(line, colldb, int_type, ip, num_particles, pdg_id_b1, p0
         sigma_dpp = float(np.std(delta_b2))
         print(f"Beam-2 momentum spread: {sigma_dpp:.2e} ({source}, sigma_z = {sigma_z*1e2:.1f} cm)")
 
-
     bb_int = {
             'int_type': int_type,
             'theta2': theta2, # Angle between b2 and -Z
@@ -158,7 +161,7 @@ def FlukaBeamBeamSource(line, colldb, int_type, ip, num_particles, pdg_id_b1, p0
 
     coll_dummy = xc.FlukaCollimator(assembly="lhc_ippipe", length=dummy_length, jaw=0.001)
 
-    xc.fluka.engine.particle_ref = xt.Particles.reference_from_pdg_id(pdg_id=pdg_id_b1, p0c=p0c_b1)
+    xc.fluka.engine.particle_ref = ref_b1
     xc.fluka.engine.minimum_free_length_fortran_array = relative_capacity
     xc.fluka.engine.relative_length_fortran_array = relative_capacity
 
@@ -167,16 +170,13 @@ def FlukaBeamBeamSource(line, colldb, int_type, ip, num_particles, pdg_id_b1, p0
     # high-energy model (DPMJET, used for ion-ion) is only initialised up to the BEAM-card
     # (fixed-target) energy and crashes. PHYSICS/LIMITS sets the maximum pp CMS momentum,
     # which for colliding beams is the beam momentum per nucleon (+ margin).
-    part_ref = xc.fluka.engine.particle_ref
-    A_b1 = max(1, round(part_ref.mass0 / 931.49410242e6))         # mass / atomic mass unit
-    p_n_b1 = p0c_b1 / A_b1 / 1e9                                   # [GeV/c per nucleon]
-    p_n_b2 = p0c_b1 / part_ref.q0 * Z_b2 / A_b2 / 1e9              # same rigidity
+    p_n_b1 = ref_b1.p0c[0] / A_b1 / 1e9   # [GeV/c per nucleon]
+    p_n_b2 = ref_b2.p0c[0] / A_b2 / 1e9
     p_cms_max = 1.1 * max(p_n_b1, p_n_b2)
     limits_card = f"PHYSICS   {p_cms_max:10.1f}{'':50s}LIMITS"
 
-    xc.fluka.engine.start(elements=coll_dummy, clean=False , verbose=True, include_showers=False, return_ions=True, bb_int=bb_int, touches=False,
+    xc.fluka.engine.start(elements=coll_dummy, clean=False, verbose=True, include_showers=False, return_ions=True, bb_int=bb_int, touches=False,
                           extra_physics_cards=[limits_card])
-
 
     line.build_tracker()
 
@@ -192,7 +192,7 @@ def FlukaBeamBeamSource(line, colldb, int_type, ip, num_particles, pdg_id_b1, p0
                             nemitt_y=colldb.nemitt_y,
                             at_element=ip,
                             match_at_s=tt['s', ip],
-                            particle_ref=xc.fluka.engine.particle_ref,
+                            particle_ref=ref_b1,
                             _capacity=_capacity)
     part = part_init.copy()
 
@@ -224,11 +224,9 @@ line = xt.load(path_in / 'machines' / f'levelling.23_b{beam}.json')
 # Counter-rotating beam (in its own frame), for the optics/orbit of the other beam at the IP.
 # Set to None to mirror the tracked beam instead (assumes the beams are mirror images).
 line_b2 = xt.load(path_in / 'machines' / f'levelling.23_b{3 - beam}.json')
-colldb = xc.CollimatorDatabase.from_yaml(path_in / "colldbs" / f'levelling.23.yaml', beam=beam)
+colldb = xc.CollimatorDatabase.from_yaml(path_in / "colldbs" / 'levelling.23.yaml', beam=beam)
 
-q_b1 = pdg.get_properties_from_pdg_id(pdg.get_pdg_id_from_name(species_b1))[0]
-
-part = FlukaBeamBeamSource(
+part = fluka_beam_beam_source(
     line=line,
     line_b2=line_b2,
     colldb=colldb,
@@ -236,13 +234,13 @@ part = FlukaBeamBeamSource(
     ip=ip,
     num_particles=num_particles,
     pdg_id_b1=species_b1,
-    p0c_b1=energy_per_charge * q_b1,
     pdg_id_b2=species_b2,
+    energy_per_charge=energy_per_charge,
     sigma_z=sigma_z,
     sigma_dpp=None,
     seed=seed
 )
-
+print(f"Total calculation time {time.time()-start_time}s")
 
 part_alive = part.filter(part.state == 1)
 values, counts = np.unique(part_alive.pdg_id, return_counts=True)
@@ -257,12 +255,11 @@ plt.xlabel('Particles')
 plt.ylabel('Counts')
 plt.tight_layout()
 plt.xticks(rotation=90)
-        
 plt.show()
 
 if dump:
     import pickle
-    part_pkl_init = path_out / f'part_init.pkl'
+    part_pkl_init = path_out / 'part_init.pkl'
     part_dpp_cut_init = part.filter(part.pdg_id != -999999999)
     with open(part_pkl_init, 'wb') as fid_out:
         pickle.dump(part_dpp_cut_init.to_dict(), fid_out)
