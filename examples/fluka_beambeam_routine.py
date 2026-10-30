@@ -162,7 +162,6 @@ def fluka_beam_beam_source(line, colldb, int_type, ip, num_particles, pdg_id_b1,
     coll_dummy = xc.FlukaCollimator(assembly="lhc_ippipe", length=dummy_length, jaw=0.001)
 
     xc.fluka.engine.particle_ref = ref_b1
-    xc.fluka.engine.minimum_free_length_fortran_array = relative_capacity
     xc.fluka.engine.relative_length_fortran_array = relative_capacity
 
     # FLUKA generates the collision in the rest frame of the other beam's nucleus, i.e.
