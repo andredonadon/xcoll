@@ -11,7 +11,8 @@ from .beam_elements import (BlackAbsorber, BlackCrystal, TransparentCollimator, 
                             BlowUp, EmittanceMonitor, BeamGasMarker,
                             collimator_classes, crystal_classes, element_classes)
 from .materials import Material, RefMaterial
-from .scattering_routines.fluka import FlukaPrototype, FlukaAssembly, create_generic_assembly
+from .scattering_routines.fluka import (FlukaPrototype, FlukaAssembly, create_generic_assembly,
+                                        generate_fluka_ip_collision)
 from .scattering_routines.geant4 import Geant4Engine
 from .colldb import CollimatorDatabase
 from .interaction_record import InteractionRecord

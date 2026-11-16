@@ -74,6 +74,14 @@ class XcollLineAPI:
 
         return BeamGasGenerator(self.line)
 
+    def generate_fluka_ip_collision(self, ip, num_particles, **kwargs):
+        """
+        Generate the products of collisions with the other beam at an IP,
+        with FLUKA. See :func:`xcoll.generate_fluka_ip_collision`.
+        """
+        from .scattering_routines.fluka.ip_collision import generate_fluka_ip_collision
+        return generate_fluka_ip_collision(self.line, ip, num_particles, **kwargs)
+
 
 class XcollLineAccessor:
     _typename = 'element'
