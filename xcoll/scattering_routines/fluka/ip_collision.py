@@ -85,8 +85,8 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
     Parameters
     ----------
     line : xtrack.Line
-        Line of the tracked beam. Its optics are used for both species, which
-        have the same rigidity.
+        Line of the tracked beam, with its tracker built. Its optics are used
+        for both species, which have the same rigidity.
     ip : str
         Name of the element at the interaction point.
     num_particles : int
@@ -128,7 +128,8 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
         it, and the line must be field free over ``pipe_length/2`` on both
         sides of the IP. Default ``0.502``.
     seed : int, optional
-        Seed for FLUKA and for the bunch.
+        Seed for FLUKA and for the bunch. If ``None``, a new seed is drawn for
+        every call. Numpy's global random state is left unchanged.
     verbose : bool, optional
         Print the FLUKA engine output.
     _capacity : int, optional
@@ -153,18 +154,18 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
     if xc.fluka.engine.is_running():
         raise RuntimeError("The FLUKA engine is already running. Stop it before "
                          + "generating IP collisions: they need their own FLUKA run.")
+    if not line._has_valid_tracker():
+        raise ValueError("Please build tracker before generating IP collisions!")
     num_particles = int(num_particles)
     if nemitt_opposite is None:
         nemitt_opposite = (nemitt_x, nemitt_y)
 
-    # The bunch is generated with numpy's global generator (xpart): seed it, and
-    # restore its state afterwards
+    # The bunch is generated with numpy's global generator (xpart): it is seeded just
+    # before the bunch, and its state is restored afterwards. Without a seed, a new one
+    # is drawn for the bunch and FLUKA, so that every call gives a different bunch.
+    if seed is None:
+        seed = int(np.random.default_rng().integers(1, 900_000_000))
     random_state = np.random.get_state()
-    if seed is not None:
-        np.random.seed(seed)
-    built_here = not line._has_valid_tracker()
-    if built_here:
-        line.build_tracker()
     try:
         if twiss is None:
             twiss = line.twiss()
@@ -211,6 +212,7 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
         insertion_length = min(2 * 4 * sigma_z_lum, pipe_length)
 
         # Bunch of the tracked beam, matched at the IP
+        np.random.seed(seed)
         zeta, delta = xp.generate_longitudinal_coordinates(
                 num_particles=num_particles, distribution='gaussian', sigma_z=sigma_z,
                 line=line, particle_ref=particle_ref)
@@ -234,8 +236,6 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
 
     finally:
         np.random.set_state(random_state)
-        if built_here:
-            line.discard_tracker()
 
     bb_int = {
         'int_type': INTERACTION_TYPES[interaction],
