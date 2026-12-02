@@ -18,6 +18,12 @@ INTERACTION_TYPES = {'inelastic': 1.0, 'elastic': 10.0, 'emd': 100.0}
 # Element types that leave a particle on a straight line around the IP
 _FIELD_FREE_TYPES = 'Drift.*|Marker|Limit.*'
 
+# Distance before the exit of the FLUKA pipe at which the collisions are made [m]
+_EXIT_MARGIN = 1e-5
+
+# Maximum number of rounds of candidates when selecting the colliding particles
+_MAX_SAMPLING_ROUNDS = 20
+
 
 def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, sigma_z,
                                 particle_ref=None, species_opposite=None, interaction='inelastic',
@@ -27,8 +33,9 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
     """
     Generate the products of collisions with the opposite beam at an IP, with FLUKA.
 
-    A matched Gaussian bunch is built at the IP and every particle of it is
-    forced to collide once with the opposite beam (FLUKA beam-beam source). The
+    The colliding particles of a matched Gaussian bunch at the IP are selected
+    and each is forced to collide once with the opposite beam (FLUKA beam-beam
+    source). The
     returned particles (products and surviving primaries) are at the IP and
     can be tracked from there, e.g.
     ``line.track(part, ele_start=ip, ele_stop=ip, num_turns=...)``.
@@ -40,35 +47,17 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
     The weights are those returned by FLUKA: they are not normalised to the
     luminosity or to a cross section.
 
-    The collision position along the IP is sampled by FLUKA from a Gaussian of
-    the luminous-region length (from ``sigma_z``, the beam sizes and the
-    crossing angles, hourglass neglected), cut at four sigma. The particles
-    are moved to the start of that region and back to the IP on straight
-    lines, so the line must be field free there. Approximations:
-
-    - the colliding particles are drawn from the full matched bunch, and
-      their position along the bunch is not related to the collision
-      position. FLUKA accounts for the overlap of the two beams by starting
-      the products at the collision point divided by sqrt(2) in x and y
-      (around the reference trajectory, as for two equal head-on beams, and
-      without changing their angles). With a crossing angle, the spread of
-      the colliding particles in the crossing plane is larger:
-      sigma*sqrt((2*phi**2 + 1)/(2*phi**2 + 2)), with phi the Piwinski angle;
-    - FLUKA samples the opposite particle's angle from the divergence and
-      closed orbit of the opposite beam, independently of the transverse
-      position of the collision;
-    - the products are transported by FLUKA through the pipe, which starts
-      at the start of the luminous region: the length of pipe after the
-      collision is ``pipe_length`` minus half the region instead of half
-      ``pipe_length``. This only matters for products at large angles that
-      hit the pipe.
-
-    These approximations shift the products by up to about one beam sigma at
-    the IP. This matters only for products close to the beam rigidity (e.g.
-    elastic or diffractive protons), whose losses depend on their betatron
-    amplitude. A separation of the beams at the IP is not taken into account
-    (a warning is given above half a sigma), and crab cavities are not
-    modelled.
+    The colliding particles are selected in Xcoll: a particle of the matched
+    bunch meets a particle of the opposite bunch at ``z = (zeta -
+    zeta_opposite)/2`` from the IP, and collides with a probability
+    proportional to the density of the opposite beam at its position there.
+    This gives the luminous region with the crossing angle, a separation of
+    the beams and the hourglass effect. FLUKA only makes the collision, at that
+    position, and the products are moved from there to the IP on straight
+    lines, so the line must be field free over ``pipe_length/2`` on both sides
+    of the IP. The angle of the opposite particle is sampled by FLUKA from the
+    divergence of the opposite beam, independently of the collision point, and
+    crab cavities are not modelled.
 
     Notes
     -----
@@ -124,14 +113,14 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
         FLUKA assembly of the vacuum pipe in which the collisions happen.
         Default ``'lhc_ippipe'``.
     pipe_length : float, optional
-        Length of that pipe [m]. The collision positions are sampled within
-        it, and the line must be field free over ``pipe_length/2`` on both
-        sides of the IP. Default ``0.502``.
+        Length of that pipe [m]. FLUKA makes the collisions just before its
+        exit. The collisions are within ``pipe_length/2`` of the IP, and the
+        line must be field free there. Default ``0.502``.
     seed : int, optional
         Seed for FLUKA and for the bunch. If ``None``, a new seed is drawn for
         every call. Numpy's global random state is left unchanged.
     verbose : bool, optional
-        Print the FLUKA engine output.
+        Print the FLUKA engine output and a summary of the luminous region.
     _capacity : int, optional
         Size of the returned particles object. Default 400 times
         ``num_particles`` for ions and 20 times for protons, to leave room for
@@ -190,32 +179,7 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
         sigma_py_opposite = (nemitt_opposite[1] / bg_opposite
                              * (1 + opposite['alfy']**2) / opposite['bety'])**0.5
 
-        # FLUKA samples the collision position with the luminous-region length: for two
-        # Gaussian bunches of rms length sigma_z crossing with half-angles theta_x/y
-        # (Piwinski, hourglass neglected)
-        #   sigma_lum = sigma_z / sqrt(2)
-        #               / sqrt(1 + (theta_x sigma_z/sigma_x)^2 + (theta_y sigma_z/sigma_y)^2)
-        # with sigma_x/y the effective size sqrt((sigma_1^2 + sigma_2^2) / 2) of the two beams.
-        sigma_x = ((row.betx[0] * nemitt_x / bg_this
-                   + opposite['betx'] * nemitt_opposite[0] / bg_opposite) / 2)**0.5
-        sigma_y = ((row.bety[0] * nemitt_y / bg_this
-                   + opposite['bety'] * nemitt_opposite[1] / bg_opposite) / 2)**0.5
-        # Separation of the two beams at the IP (lab frame: x_lab = -x_own, y_lab = y_own)
-        _check_separation(row.x[0] + opposite['x'], row.y[0] - opposite['y'], sigma_x, sigma_y)
-        theta_x = 0.5 * (row.px[0] - opposite['px'])
-        theta_y = 0.5 * (row.py[0] + opposite['py'])
-        piwinski_sq = (theta_x * sigma_z / sigma_x)**2 + (theta_y * sigma_z / sigma_y)**2
-        sigma_z_lum = sigma_z / math.sqrt(2) / math.sqrt(1 + piwinski_sq)
-
-        # FLUKA samples the collision within an insertion of length L around its centre
-        # and expects the particles at IP - L/2: L = +-4 sigma_z_lum, within the pipe
-        insertion_length = min(2 * 4 * sigma_z_lum, pipe_length)
-
-        # Bunch of the tracked beam, matched at the IP
         np.random.seed(seed)
-        zeta, delta = xp.generate_longitudinal_coordinates(
-                num_particles=num_particles, distribution='gaussian', sigma_z=sigma_z,
-                line=line, particle_ref=particle_ref)
         if sigma_dpp_opposite is None:
             _, delta_opposite = xp.generate_longitudinal_coordinates(
                     num_particles=10000, distribution='gaussian', sigma_z=sigma_z,
@@ -223,19 +187,72 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
                     particle_ref=ref_opposite)
             sigma_dpp_opposite = float(np.std(delta_opposite))
 
+        # Colliding particles of the tracked beam. A candidate of the matched bunch meets
+        # a particle of the opposite bunch (at zeta_opposite) at z = (zeta - zeta_opposite)/2
+        # from the IP, and collides with a probability proportional to the density of the
+        # opposite beam at its position there. This gives the luminous region with the
+        # crossing angle, a separation of the beams and the hourglass effect.
+        s_ip = twiss['s', ip]
+        z_max = pipe_length / 2
+        selected = {kk: [] for kk in ['x_norm', 'px_norm', 'y_norm', 'py_norm',
+                                      'zeta', 'delta', 'z_coll']}
+        num_selected = 0
+        num_tried = 0
+        num_candidates = max(4 * num_particles, 1000)
+        for _ in range(_MAX_SAMPLING_ROUNDS):
+            zeta, delta = xp.generate_longitudinal_coordinates(
+                    num_particles=num_candidates, distribution='gaussian', sigma_z=sigma_z,
+                    line=line, particle_ref=particle_ref)
+            x_norm, px_norm = xp.generate_2D_gaussian(num_candidates)
+            y_norm, py_norm = xp.generate_2D_gaussian(num_candidates)
+            cand = line.build_particles(x_norm=x_norm, px_norm=px_norm, y_norm=y_norm,
+                                        py_norm=py_norm, zeta=zeta, delta=delta,
+                                        nemitt_x=nemitt_x, nemitt_y=nemitt_y, at_element=ip,
+                                        match_at_s=s_ip, particle_ref=particle_ref)
+            zeta_opposite = np.random.normal(0, sigma_z, num_candidates)
+            z_coll = (zeta - zeta_opposite) / 2
+            x_coll, y_coll = _position_at(cand.x, cand.px, cand.y, cand.py, cand.delta, z_coll)
+            prob = _collision_probability(opposite, nemitt_opposite, bg_opposite,
+                                          sigma_dpp_opposite, x_coll, y_coll, z_coll, z_max)
+            accept = np.random.random(num_candidates) < prob
+            for kk, vv in zip(selected, [x_norm, px_norm, y_norm, py_norm, zeta, delta, z_coll]):
+                selected[kk].append(vv[accept])
+            num_selected += int(np.sum(accept))
+            num_tried += num_candidates
+            if num_selected >= num_particles:
+                break
+            efficiency = max(num_selected, 1) / num_tried
+            num_candidates = int(1.2 * (num_particles - num_selected) / efficiency) + 100
+        else:
+            raise RuntimeError(f"Only {num_selected} of {num_tried} particles collided with "
+                             + "the opposite beam: are the beams separated at the IP?")
+        selected = {kk: np.concatenate(vv)[:num_particles] for kk, vv in selected.items()}
+        z_coll = selected.pop('z_coll')
+
         if _capacity is None:
             _capacity = num_particles * (400 if A_this > 1 else 20)
-        s_ip = twiss['s', ip]
-        x_norm, px_norm = xp.generate_2D_gaussian(num_particles)
-        y_norm, py_norm = xp.generate_2D_gaussian(num_particles)
-        part = line.build_particles(x_norm=x_norm, px_norm=px_norm, y_norm=y_norm,
-                                    py_norm=py_norm, zeta=zeta, delta=delta,
-                                    nemitt_x=nemitt_x, nemitt_y=nemitt_y, at_element=ip,
-                                    match_at_s=s_ip, particle_ref=particle_ref,
+        part = line.build_particles(**selected, nemitt_x=nemitt_x, nemitt_y=nemitt_y,
+                                    at_element=ip, match_at_s=s_ip, particle_ref=particle_ref,
                                     _capacity=_capacity)
 
     finally:
         np.random.set_state(random_state)
+
+    if verbose:
+        # Expected rms of the luminous region for two Gaussian bunches crossing with
+        # half-angles theta_x/y (Piwinski, hourglass neglected)
+        sigma_x = ((row.betx[0] * nemitt_x / bg_this
+                   + opposite['betx'] * nemitt_opposite[0] / bg_opposite) / 2)**0.5
+        sigma_y = ((row.bety[0] * nemitt_y / bg_this
+                   + opposite['bety'] * nemitt_opposite[1] / bg_opposite) / 2)**0.5
+        theta_x = 0.5 * (row.px[0] - opposite['px'])
+        theta_y = 0.5 * (row.py[0] + opposite['py'])
+        piwinski = math.sqrt((theta_x * sigma_z / sigma_x)**2 + (theta_y * sigma_z / sigma_y)**2)
+        sigma_z_lum = sigma_z / math.sqrt(2) / math.sqrt(1 + piwinski**2)
+        print(f"Colliding particles: {num_selected} of {num_tried} candidates; luminous "
+              + f"region rms {np.std(z_coll)*1e2:.2f} cm (Gaussian estimate "
+              + f"{sigma_z_lum*1e2:.2f} cm, Piwinski angle {piwinski:.3f}); opposite "
+              + f"beam momentum spread {sigma_dpp_opposite:.2e}.")
 
     bb_int = {
         'int_type': INTERACTION_TYPES[interaction],
@@ -256,8 +273,11 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
         'rms_emx': nemitt_opposite[0],
         'rms_emy': nemitt_opposite[1],
         'offset': [opposite['x'], opposite['px'], opposite['y'], opposite['py']],
-        'sigma_z': sigma_z_lum * 1e2,                # [cm]
-        'insertion_length': insertion_length * 1e2,  # [cm]
+        # No sampling of the collision position by FLUKA (sigma_z = 0): it collides each
+        # particle at half the insertion length from the pipe entrance, here just before
+        # the exit, so that the products are returned at the collision point
+        'sigma_z': 0,
+        'insertion_length': 2 * (pipe_length - _EXIT_MARGIN) * 1e2,  # [cm]
         'sigma_dpp': sigma_dpp_opposite
     }
 
@@ -281,16 +301,31 @@ def generate_fluka_ip_collision(line, ip, num_particles, *, nemitt_x, nemitt_y, 
             raise RuntimeError(f"The FLUKA insertion of the IP pipe has index {pipe.fluka_id}, "
                              + "but the beam-beam source is set for insertion 1: the "
                              + "particles would not collide.")
-        xt.Drift(length=-insertion_length / 2, model='exact').track(part)
+        # Each particle is moved to its collision point, and then back by the distance
+        # at which FLUKA makes the collision: FLUKA then collides it at that point
+        collide_at = pipe_length - _EXIT_MARGIN
+        alive = part.state > 0
+        _drift_each(part, z_coll, alive)
+        ids = part.particle_id[alive]
+        x_coll_by_id = np.zeros(ids.max() + 1)
+        y_coll_by_id = np.zeros(ids.max() + 1)
+        z_coll_by_id = np.zeros(ids.max() + 1)
+        x_coll_by_id[ids] = part.x[alive]
+        y_coll_by_id[ids] = part.y[alive]
+        z_coll_by_id[ids] = z_coll
+        _drift_each(part, -collide_at, alive)
+        part.s[alive] = s_ip - collide_at
         pipe.track(part)
-        # Back to the IP on a straight line
+        # FLUKA starts the products at the collision point divided by sqrt(2) (in x and
+        # y): move them back to the collision point of their parent, and from there to
+        # the IP on straight lines
         alive = part.state > 0
         if np.any(alive):
-            ds = s_ip - part.s[alive]
-            if not np.allclose(ds, ds[0]):
-                raise RuntimeError("The particles returned by FLUKA are not at the "
-                                 + "same s.")
-            xt.Drift(length=ds[0], model='exact').track(part)
+            parent = part.parent_particle_id[alive]
+            part.x[alive] += (1 - 1 / math.sqrt(2)) * x_coll_by_id[parent]
+            part.y[alive] += (1 - 1 / math.sqrt(2)) * y_coll_by_id[parent]
+            _drift_each(part, -(z_coll_by_id[parent] + _EXIT_MARGIN), alive)
+            part.s[alive] = s_ip
     finally:
         engine.stop(clean=True)
         engine.relative_length_fortran_array = old_relative_length
@@ -347,15 +382,46 @@ def _assert_field_free(line, ip, half_length):
                        + "straight lines.")
 
 
-def _check_separation(sep_x, sep_y, sigma_x, sigma_y, limit=0.5):
-    # FLUKA places the collision at the position of the tracked particle divided by
-    # sqrt(2), around the reference trajectory: it ignores a separation of the beams,
-    # while the real collisions are centred between them (and are fewer).
-    for plane, sep, sigma in [('x', sep_x, sigma_x), ('y', sep_y, sigma_y)]:
-        if abs(sep) > limit * sigma:
-            warn(f"The beams are separated by {sep*1e6:.3g} um ({abs(sep)/sigma:.2g} sigma) in "
-               + f"{plane} at the IP. FLUKA ignores the separation: the collisions are placed "
-               + "around the tracked beam instead of between the two beams.")
+def _position_at(x, px, y, py, delta, z):
+    # Transverse position after a straight line of length z (exact drift)
+    rpz = 1 / np.sqrt((1 + delta)**2 - px**2 - py**2)
+    return x + px * rpz * z, y + py * rpz * z
+
+
+def _drift_each(part, length, mask):
+    # Exact drift of the particles in mask, each by its own length [m] (s unchanged)
+    opd = 1 + part.delta[mask]
+    px = part.px[mask]
+    py = part.py[mask]
+    rpz = 1 / np.sqrt(opd**2 - px**2 - py**2)
+    part.x[mask] += px * rpz * length
+    part.y[mask] += py * rpz * length
+    part.zeta[mask] += (part.rvv[mask] - opd * rpz) * length
+
+
+def _collision_probability(opposite, nemitt_opposite, bg_opposite, sigma_dpp_opposite,
+                           x, y, z, z_max):
+    # Probability that a particle at (x, y), at z from the IP, collides: the density of
+    # the opposite beam there (Gaussian), divided by its largest peak value for |z| <=
+    # z_max. Zero beyond z_max. The opposite beam is given in its own frame (s = -z,
+    # x = -x_lab, see _opposite_beam_at_ip): its centre in the lab frame at z is
+    # (-x + px z, y - py z), and its beta function beta + 2 alpha z + gamma z**2.
+    z_grid = np.linspace(-z_max, z_max, 2001)
+    def sigma(plane, zz):
+        bet = opposite[f'bet{plane}']
+        alf = opposite[f'alf{plane}']
+        beta_z = bet + 2 * alf * zz + (1 + alf**2) / bet * zz**2
+        nemitt = nemitt_opposite[0 if plane == 'x' else 1]
+        return np.sqrt(nemitt / bg_opposite * beta_z
+                       + (opposite[f'd{plane}'] * sigma_dpp_opposite)**2)
+    sigma_x = sigma('x', z)
+    sigma_y = sigma('y', z)
+    peak_max = 1 / (np.min(sigma('x', z_grid)) * np.min(sigma('y', z_grid)))
+    centre_x = -opposite['x'] + opposite['px'] * z
+    centre_y = opposite['y'] - opposite['py'] * z
+    density = np.exp(-(x - centre_x)**2 / (2 * sigma_x**2)
+                     - (y - centre_y)**2 / (2 * sigma_y**2)) / (sigma_x * sigma_y)
+    return np.where(np.abs(z) <= z_max, density / peak_max, 0.)
 
 
 def _check_alpha_opposite(opposite):

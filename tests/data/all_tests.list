@@ -157,7 +157,9 @@ test_fluka_ip_collision.py::test_field_free_around_ip[kick before (wrap)]
 test_fluka_ip_collision.py::test_field_free_around_ip[kick outside]
 test_fluka_ip_collision.py::test_ip_collision_bad_input
 test_fluka_ip_collision.py::test_ip_collision_alpha_opposite
-test_fluka_ip_collision.py::test_ip_collision_separation
+test_fluka_ip_collision.py::test_ip_collision_luminous_region[head-on]
+test_fluka_ip_collision.py::test_ip_collision_luminous_region[crossing]
+test_fluka_ip_collision.py::test_ip_collision_luminous_region[separation]
 test_fluka_ip_collision.py::test_ip_collision_opposite_beam_rigidity[None]
 test_fluka_ip_collision.py::test_ip_collision_opposite_beam_rigidity[proton]
 test_fluka_ip_collision.py::test_ip_collision_opposite_beam_rigidity[2212]

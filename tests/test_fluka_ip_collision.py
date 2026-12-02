@@ -13,7 +13,8 @@ import xcoll as xc
 from xtrack.particles import pdg
 from xcoll.scattering_routines.fluka.ip_collision import (_assert_field_free,
                                                           _check_alpha_opposite,
-                                                          _check_separation,
+                                                          _collision_probability,
+                                                          _position_at,
                                                           _reference_opposite)
 
 
@@ -75,13 +76,42 @@ def test_ip_collision_alpha_opposite():
         _check_alpha_opposite({'alfx': 1.2, 'alfy': 0.})
 
 
-def test_ip_collision_separation():
-    sigma = 10e-6
-    with warnings.catch_warnings():
-        warnings.simplefilter('error')
-        _check_separation(2e-6, -3e-6, sigma, sigma)
-    with pytest.warns(UserWarning, match=r"separated by .* \(1\.5 sigma\) in y"):
-        _check_separation(0., -15e-6, sigma, sigma)
+@pytest.mark.parametrize("half_crossing, separation", [(0, 0), (600e-6, 0), (0, 60e-6)],
+                         ids=["head-on", "crossing", "separation"])
+def test_ip_collision_luminous_region(half_crossing, separation):
+    # Selection of the colliding particles for two equal round Gaussian beams around
+    # the IP (large beta: no hourglass), crossing or separated in x. The tracked beam
+    # is centred, with angle +half_crossing; the opposite beam is given in its own
+    # frame (x = -x_lab), as in _opposite_beam_at_ip.
+    rng = np.random.default_rng(1)
+    n = 300_000
+    beta, nemitt, bg, sigma_z = 10., 2.5e-6, 7000., 0.08
+    sigma = np.sqrt(nemitt / bg * beta)
+    sigma_p = np.sqrt(nemitt / bg / beta)
+    x = rng.normal(0, sigma, n)
+    px = rng.normal(half_crossing, sigma_p, n)
+    y = rng.normal(0, sigma, n)
+    py = rng.normal(0, sigma_p, n)
+    z = (rng.normal(0, sigma_z, n) - rng.normal(0, sigma_z, n)) / 2
+    opposite = {'x': -separation, 'px': -half_crossing, 'y': 0., 'py': 0.,
+                'betx': beta, 'bety': beta, 'alfx': 0., 'alfy': 0., 'dx': 0., 'dy': 0.}
+    x_coll, y_coll = _position_at(x, px, y, py, np.zeros(n), z)
+    prob = _collision_probability(opposite, (nemitt, nemitt), bg, 0., x_coll, y_coll, z,
+                                  z_max=1.)
+    accept = rng.random(n) < prob
+    phi = half_crossing * sigma_z / sigma  # Piwinski angle
+    # Fraction that collides: luminosity reduction by the crossing and the separation
+    expected = 0.5 / np.sqrt(1 + phi**2) * np.exp(-separation**2 / (4 * sigma**2))
+    assert np.isclose(np.mean(accept), expected, rtol=0.02)
+    # Luminous region: length, transverse size, centred between the two beams
+    assert np.isclose(np.std(z[accept]), sigma_z / np.sqrt(2) / np.sqrt(1 + phi**2), rtol=0.02)
+    assert np.isclose(np.std(y_coll[accept]), sigma / np.sqrt(2), rtol=0.02)
+    assert np.isclose(np.mean(x_coll[accept]), separation / 2, atol=0.02 * sigma)
+    # Not tilted with the tracked beam
+    slope = np.polyfit(z[accept], x_coll[accept], 1)[0]
+    assert abs(slope) < 0.05 * half_crossing + 1e-5
+    if half_crossing == 0:
+        assert np.isclose(np.std(x_coll[accept]), sigma / np.sqrt(2), rtol=0.02)
 
 
 @pytest.mark.parametrize("species_opposite", [None, 'proton', 2212, 'O16'])
